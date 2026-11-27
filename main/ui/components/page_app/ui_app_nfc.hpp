@@ -1552,7 +1552,8 @@ private:
                 << " nfc_running=" << (service_.nfcunit_emulation_running() ? 1 : 0)
                 << " spi_profile=" << service_.spi_profile_label()
                 << " spi_running=" << (service_.spi_listener_active() ? 1 : 0)
-                << " spi_iso15693_emu=" << (service_.spi_supports_iso15693_emulation() ? 1 : 0);
+                << " spi_iso15693_emu=" << (service_.spi_supports_iso15693_emulation() ? 1 : 0)
+                << service_.nfcunit_emulation_metrics();
             emit_ok(oss.str());
             ui_message_ = "Automation status exported";
             return;

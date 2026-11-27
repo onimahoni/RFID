@@ -1420,6 +1420,12 @@ public:
         return pn532_ndef_;
     }
 
+    std::string nfcunit_emulation_metrics() const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return i2c_device_ ? i2c_device_->nfcunit_listener_metrics() : std::string();
+    }
+
     bool nfcunit_emulation_running() const
     {
         return nfc_unit_emu_running_.load();
@@ -4693,7 +4699,7 @@ private:
                 got = dev->nfcunit_poll_listener_frame(frame, 20);
             }
             if (!got || frame.empty()) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                std::this_thread::sleep_for(std::chrono::microseconds(100));
                 continue;
             }
 

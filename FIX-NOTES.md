@@ -58,3 +58,41 @@ Validation: all 32 mappings plus release/repeat and early Shift release passed
 on host and CPZ. The complete app's real URI editor displayed example.com/a.b
 from injected CPZ evdev events. The edit was cancelled without changing the URI
 or writing a tag. Updated binary installed at the existing launcher path.
+
+## NTAG/iPhone emulation: initialization and response latency
+
+The listener previously started without the complete analog front-end setup.
+The NFC-A listener now resets the chip, applies the documented protection
+sequence, configures 3.3V/I2C and receiver settings, and waits for the oscillator.
+The raw-chip stop path also clears TX/RX bits using this helper's set/clear order.
+The user reported that iPhone reads became possible, but remained inconsistent.
+
+Subsequent response-path work:
+- Read ERROR before MAIN (MAIN clears ERROR), with adjacent register pairs.
+- Reuse the latched error flags instead of polling all IRQ registers twice.
+- Read both FIFO count bytes and write both TX length bytes together.
+- Remove a redundant MAIN read immediately before requesting transmission.
+- Reduce the NTAG worker's extra idle pause from 2ms to 100us.
+- Gate verbose listener traces behind RFID_NFC_TRACE; default off.
+- STATUS exports frame counts and RX-poll-to-TX-request timings. These are
+  software-path measurements, excluding reader discovery and RF airtime.
+
+The initial device status-read benchmark (30 alternating measurements) improved
+from 4848.4us to 2120.3us median; it is not an end-to-end NFC benchmark. The second
+revision removes another status transaction and a pre-TX read. An observed
+second-revision response sample averaged 4619us, max 4679us. User feedback:
+only somewhat better; moving the phone was still needed.
+
+No global I2C clock increase was applied. The shared BQ27220 needs special
+waiting/write handling above 100kHz (TI BQ27220 TRM, section 5.3), which has not
+been established for every board driver.
+
+A temporary, bounded comparison uses RFID_NFC_PT_MOD=3f (other accepted values:
+4f, 5f, 6f). The default remains manufacturer value 5f. PT_MOD must be programmed
+before passive-target mode. Actual AUX_MOD_B=10 and AAT_A/B=00/FF already matched
+the reference; no missing load-modulation enable was found.
+
+References:
+- https://raw.githubusercontent.com/m5stack/M5Unit-NFC/main/src/unit/unit_ST25R3916.cpp (readInterrupts)
+- https://www.st.com/resource/en/datasheet/st25r3916.pdf (registers 0x28 B / 0x29 A)
+- https://www.ti.com/lit/ug/sluubd4a/sluubd4a.pdf (I2C timing constraints)

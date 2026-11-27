@@ -29,6 +29,14 @@ and release/repeat handling are covered by `tests/sym_keys_test.cpp`; the real
 URI editor was checked with `example.com/a.b` via the evdev input path, then
 cancelled without saving or writing a tag.
 
+NTAG emulation also includes complete listener initialization and reduced
+I2C response overhead. iPhone URL reads have been reported, but reliability is
+still being tested; this is not a claim of dependable card emulation.
+`STATUS` includes internal response timings and frame counters. Verbose
+listener traces are off unless `RFID_NFC_TRACE` is set. The optional
+`RFID_NFC_PT_MOD=3f|4f|5f|6f` selects a bounded antenna comparison; default `5f`
+is retained unless a device-specific test establishes a better setting.
+
 Upstream documentation follows.
 
 ---
@@ -192,3 +200,24 @@ ssh pi@<device-ip> "echo pi | sudo -S dpkg -i /tmp/rfid_0.1-m5stack1_arm64.deb"
 - NFC storage and key files are persisted under `~/rfid/` (or `hal_path_data_dir()`).
 - For deployment from APPLaunch, compose binary with mfkey tools via SKIP_BUILD=1.
 - Hex logging auto-rotates daily under `~/rfid/nfc_data/logs/`.
+
+## Fixed CPZ Debian package
+
+Download `rfid_1.0.4-0cpz1_arm64.deb` from the GitHub Releases page.
+Close RFID before installation, then run on the CardputerZero:
+
+```sh
+sudo apt install ./rfid_1.0.4-0cpz1_arm64.deb
+```
+
+The package retains the name `rfid`. If uninstalling through the Store does not
+work, close RFID and run:
+
+```sh
+sudo apt remove rfid
+```
+
+This does not actively delete personal tag files. The separate Grove boot fix
+in `/boot/firmware/config.txt` is not included or removed by this package.
+iPhone URL emulation remains experimental. Stronger load modulation is not
+enabled in the released binary.

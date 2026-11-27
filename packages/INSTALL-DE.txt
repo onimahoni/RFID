@@ -1,0 +1,15 @@
+RFID fuer CardputerZero — 1.0.4-0cpz1 (arm64)
+
+Installation auf dem CPZ:
+  sudo apt install ./rfid_1.0.4-0cpz1_arm64.deb
+RFID vorher schliessen. Danach RFID im Launcher starten.
+
+Paketname bleibt rfid; die bisherige Store-Version wird ersetzt.
+Deinstallation ueber den Store oder:
+  sudo apt remove rfid
+Persoenliche Tag-Daten werden nicht mitgeliefert und nicht aktiv geloescht.
+
+Enthaelt Grove-Verbindungs-/Beenden-Fixes, Sym-Zeichen und NFC-A-Timing-Fixes.
+iPhone-EMU ist weiterhin experimentell und kann Positionswechsel erfordern.
+Experimentelle staerkere Lastmodulation ist nicht aktiviert.
+Der separate Boot-Fix in /boot/firmware/config.txt ist nicht Teil des Pakets.

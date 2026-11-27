@@ -8,6 +8,9 @@
 #include "nfc_hex_logger.hpp"
 
 #include <cerrno>
+#include <cstdlib>
+#include <atomic>
+#include "st25r_interrupts.hpp"
 #include <cctype>
 #include <cstdint>
 #include <cstring>
@@ -898,6 +901,7 @@ public:
         if (!(uid.size() == 4 || uid.size() == 7)) return false;
 
         nfcunit_stop_listener();
+        if (!st25r_init_listener_frontend()) return false;
 
         // NOTE: Do NOT call writeSysReg() here. writeSysReg sends a 4-byte
         // MCU-bridge frame [reg_hi, reg_lo, val_lo, val_hi]. The NFC Unit at
@@ -917,7 +921,17 @@ public:
         if (!st25r_write_reg(0x2A, 0x13)) return false;
         if (!st25r_write_reg(0x2B, 0x02)) return false;
         if (!st25r_change_bits(0x02, 0x03, 0x00)) return false;
-        if (!st25r_write_reg(0x29, 0x5F)) return false;       // passive target modulation
+        // Optional, bounded antenna experiment. Keep the manufacturer's 0x5F
+        // default unless an explicitly selected comparison setting is supplied.
+        uint8_t pt_mod = 0x5F;
+        if (const char *setting = std::getenv("RFID_NFC_PT_MOD")) {
+            char *end = nullptr;
+            const auto requested = std::strtoul(setting, &end, 16);
+            if (end != setting && *end == '\0' &&
+                (requested == 0x3F || requested == 0x4F || requested == 0x5F || requested == 0x6F))
+                pt_mod = static_cast<uint8_t>(requested);
+        }
+        if (!st25r_write_reg(0x29, pt_mod)) return false;
         (void)st25r_write_spaceb(0x05, 0x40);                 // EMD suppression start on first bits
 
         // Disable GPT trigger source and set MRT step to 512/fc.
@@ -1020,6 +1034,10 @@ public:
         delay_ms(2);
 
         st25r_cmd(0xD1);  // UNMASK_RECEIVE_DATA
+        nfcunit_rx_count_ = 0;
+        nfcunit_tx_count_ = 0;
+        nfcunit_reply_us_ = 0;
+        nfcunit_peak_us_ = 0;
         nfcunit_listener_running_ = true;
         nfcunit_listener_target_active_ = false;
         nfcunit_listener_wakeup_ = false;
@@ -1074,6 +1092,10 @@ public:
         st25r_write_spaceb(0x33, 0x00);
         st25r_cmd(0xD1);  // UNMASK_RECEIVE_DATA
 
+        nfcunit_rx_count_ = 0;
+        nfcunit_tx_count_ = 0;
+        nfcunit_reply_us_ = 0;
+        nfcunit_peak_us_ = 0;
         nfcunit_listener_running_ = true;
         nfcunit_listener_target_active_ = false;
         nfcunit_listener_wakeup_ = false;
@@ -1126,6 +1148,7 @@ public:
 
         const auto start = std::chrono::steady_clock::now();
         while (true) {
+            const auto poll_tick = std::chrono::steady_clock::now();
             const NfcUnitListenerState state_before = nfcunit_listener_state_;
             switch (nfcunit_listener_state_) {
             case NfcUnitListenerState::Off:
@@ -1138,14 +1161,18 @@ public:
                 nfcunit_listener_update_ready();
                 break;
             case NfcUnitListenerState::Active:
-                if (nfcunit_listener_update_active(frame)) return true;
+                (void)nfcunit_listener_update_active(frame);
                 break;
             case NfcUnitListenerState::Halt:
                 nfcunit_listener_update_halt();
                 break;
             }
 
-            if (!frame.empty()) return true;
+            if (!frame.empty()) {
+                nfcunit_rx_at_ = poll_tick;
+                nfcunit_rx_count_.fetch_add(1, std::memory_order_relaxed);
+                return true;
+            }
 
             const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - start).count();
@@ -1170,13 +1197,29 @@ public:
         st25r_cmd(0xDB);  // CLEAR_FIFO
         if (!st25r_fifo_write(tx, tx_len)) return false;
         st25r_set_ntx(tx_len, 0);
-        {
-            uint8_t dummy = 0;
-            st25r_read_reg(0x1A, dummy);
-        }
+        // RX polling and the preceding TX completion already consumed MAIN.
+        // Reading it again here only delays the reply and clears error flags.
         if (!st25r_cmd(0xC4)) return false;  // TRANSMIT_WITH_CRC
+        const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - nfcunit_rx_at_).count();
+        const uint64_t us = static_cast<uint64_t>(std::max<int64_t>(0, elapsed));
+        nfcunit_tx_count_.fetch_add(1, std::memory_order_relaxed);
+        nfcunit_reply_us_.fetch_add(us, std::memory_order_relaxed);
+        uint64_t peak = nfcunit_peak_us_.load(std::memory_order_relaxed);
+        while (peak < us && !nfcunit_peak_us_.compare_exchange_weak(peak, us, std::memory_order_relaxed)) {}
         (void)st25r_wait_irq(0x08, 25);      // TXE best effort
         return true;
+    }
+
+    // Internal diagnostics: from the RX poll iteration to requesting TX,
+    // excluding reader selection and RF airtime. No logging on the reply path.
+    std::string nfcunit_listener_metrics() const
+    {
+        const auto tx = nfcunit_tx_count_.load(std::memory_order_relaxed);
+        return " rx_frames=" + std::to_string(nfcunit_rx_count_.load(std::memory_order_relaxed)) +
+               " tx_queued=" + std::to_string(tx) +
+               " mean_reply_us=" + std::to_string(tx ? nfcunit_reply_us_.load(std::memory_order_relaxed) / tx : 0) +
+               " max_reply_us=" + std::to_string(nfcunit_peak_us_.load(std::memory_order_relaxed));
     }
 
     // ── Slot selection (GroveNFC / NFC Unit) ─────────────────────────────────
@@ -1275,6 +1318,8 @@ private:
     int      fd_   = -1;
     uint8_t  addr_ = 0;
     std::string bus_path_;
+    std::atomic<uint64_t> nfcunit_rx_count_{0}, nfcunit_tx_count_{0}, nfcunit_reply_us_{0}, nfcunit_peak_us_{0};
+    std::chrono::steady_clock::time_point nfcunit_rx_at_{};
     bool nfcunit_listener_running_ = false;
     bool nfcunit_listener_target_active_ = false;
     bool nfcunit_listener_wakeup_ = false;
@@ -1311,18 +1356,20 @@ private:
         return ::write(fd_, buf, 2) == 2;
     }
 
-    bool st25r_read_reg(uint8_t reg, uint8_t &val)
+    bool st25r_read_regs(uint8_t reg, uint8_t *data, uint16_t len)
     {
-        uint8_t rb = (reg & 0x3F) | 0x40;  // bit6=1 indicates register read in ST25R3916B I2C protocol
-        uint8_t data = 0;
+        if (!data || !len) return false;
+        uint8_t rb = (reg & 0x3F) | 0x40;
         struct i2c_msg msgs[2] = {
-            {addr_, 0,        1, (__u8*)&rb},
-            {addr_, I2C_M_RD, 1, (__u8*)&data}
+            {addr_, 0, 1, &rb}, {addr_, I2C_M_RD, len, data}
         };
         struct i2c_rdwr_ioctl_data d = {msgs, 2};
-        if (::ioctl(fd_, I2C_RDWR, &d) < 0) return false;
-        val = data;
-        return true;
+        return ::ioctl(fd_, I2C_RDWR, &d) == 2;
+    }
+
+    bool st25r_read_reg(uint8_t reg, uint8_t &val)
+    {
+        return st25r_read_regs(reg, &val, 1);
     }
 
     bool st25r_cmd(uint8_t cmd)
@@ -1357,8 +1404,8 @@ private:
     void st25r_set_ntx(uint16_t bytes_count, uint8_t last_bits = 0)
     {
         uint16_t v = ((bytes_count & 0x1FF) << 3) | (last_bits & 0x07);
-        st25r_write_reg(0x22, (uint8_t)((v >> 8) & 0xFF));
-        st25r_write_reg(0x23, (uint8_t)(v & 0xFF));
+        const uint8_t data[] = {0x22, static_cast<uint8_t>(v >> 8), static_cast<uint8_t>(v)};
+        (void)::write(fd_, data, sizeof(data));
     }
 
     bool st25r_write_pt_memory_a(const uint8_t *data, uint8_t len)
@@ -1401,17 +1448,11 @@ private:
 
     uint32_t st25r_read_irq32()
     {
-        uint8_t m = 0, t = 0, e = 0, p = 0;
-        if (!st25r_read_reg(0x1A, m)) return 0;
-        if (!st25r_read_reg(0x1B, t)) return 0;
-        if (!st25r_read_reg(0x1C, e)) return 0;
-        if (!st25r_read_reg(0x1D, p)) return 0;
-        uint32_t irq32 = 0;
-        irq32 |= static_cast<uint32_t>(m) << 24;
-        irq32 |= static_cast<uint32_t>(t) << 16;
-        irq32 |= static_cast<uint32_t>(e) << 8;
-        irq32 |= static_cast<uint32_t>(p);
-        return irq32;
+        uint32_t value = 0;
+        (void)st25r_interrupt_snapshot([this](uint8_t reg, uint8_t *out, uint16_t len) {
+            return st25r_read_regs(reg, out, len);
+        }, value);
+        return value;
     }
 
     static constexpr uint32_t ST25R_I_OSC32     = (0x80u << 24);
@@ -1439,6 +1480,7 @@ private:
 
     void nfcunit_listener_trace(const char *label, uint32_t detail = 0xFFFFFFFFu)
     {
+        if (!std::getenv("RFID_NFC_TRACE")) return;
         if (detail == 0xFFFFFFFFu) {
             std::fprintf(stderr, "[NFC-EMU] %s\n", label);
         } else {
@@ -1448,6 +1490,7 @@ private:
 
     void nfcunit_listener_trace_bytes(const char *label, const uint8_t *data, size_t len, size_t max_show = 24)
     {
+        if (!std::getenv("RFID_NFC_TRACE")) return;
         std::fprintf(stderr, "[NFC-EMU] %s len=%zu", label, len);
         const size_t show = std::min(len, max_show);
         for (size_t i = 0; i < show; ++i) {
@@ -1820,7 +1863,11 @@ private:
         nfcunit_listener_trace("active irq", irq32);
 
         if (irq32 & ST25R_I_RXE32) {
-            irq32 |= nfcunit_listener_take_irq(ST25R_I_PAR32 | ST25R_I_CRC32 | ST25R_I_ERR232 | ST25R_I_ERR132);
+            // The snapshot above already latched these flags. A second IRQ
+            // poll here delays the response and can consume the next event.
+            const uint32_t errors = ST25R_I_PAR32 | ST25R_I_CRC32 | ST25R_I_ERR232 | ST25R_I_ERR132;
+            irq32 |= nfcunit_listener_irq_latch_ & errors;
+            nfcunit_listener_irq_latch_ &= ~errors;
 
             uint16_t fifo_cnt = 0;
             if (!st25r_read_fifo_count(fifo_cnt) || fifo_cnt == 0) {
@@ -2002,11 +2049,9 @@ private:
 
     bool st25r_read_fifo_count(uint16_t &fifo_cnt)
     {
-        uint8_t fifo_lo = 0;
-        uint8_t fifo_hi = 0;
-        if (!st25r_read_reg(0x1E, fifo_lo)) return false;
-        if (!st25r_read_reg(0x1F, fifo_hi)) return false;
-        fifo_cnt = static_cast<uint16_t>((static_cast<uint16_t>((fifo_hi >> 6) & 0x03) << 8) | fifo_lo);
+        uint8_t status[2] = {};
+        if (!st25r_read_regs(0x1E, status, 2)) return false;
+        fifo_cnt = static_cast<uint16_t>(((status[1] >> 6) & 0x03) << 8) | status[0];
         return true;
     }
 
@@ -2877,6 +2922,31 @@ private:
         }
         std::copy(rx, rx + 16, out.begin());
         return true;
+    }
+
+    // Listener startup must initialize the analog front end even when no scan
+    // has run first. The Grove unit supplies the chip with regulated 3.3V.
+    bool st25r_init_listener_frontend()
+    {
+        if (!st25r_cmd(0xC2) || !st25r_cmd(0xC1)) return false;
+        delay_ms(2);
+        const uint8_t protection[] = {0xFC, 0x04, 0x10};
+        if (::write(fd_, protection, sizeof(protection)) != sizeof(protection)) return false;
+        if (!st25r_write_reg(0x01, 0x84) || // sup3V + io_drv_lvl; I2C timing defaults
+            !st25r_write_reg(0x00, 0x07) || // MCU clock output disabled
+            !st25r_write_reg(0x28, 0xD0) ||
+            !st25r_write_reg(0x02, 0x80)) return false;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+        bool oscillator = false;
+        do {
+            uint8_t aux = 0;
+            if (!st25r_read_reg(0x31, aux)) return false;
+            if (aux & 0x10) { oscillator = true; break; }
+        } while (std::chrono::steady_clock::now() < deadline);
+        if (!oscillator || !st25r_cmd(0xD6)) return false;
+        delay_ms(5);
+        return st25r_write_reg(0x0B, 0x08) && st25r_write_reg(0x0C, 0x2D) &&
+               st25r_write_reg(0x0D, 0xD8) && st25r_write_reg(0x0E, 0x22);
     }
 
     bool st25r_init_nfca_reader()
@@ -5225,7 +5295,7 @@ private:
         if (fd_ < 0) return;
         if (is_nfc_unit()) {
             st25r_cmd(0xc2); // STOP: no GroveNFC bridge writes to the raw chip.
-            st25r_change_bits(0x02, 0x48, 0x00);
+            st25r_change_bits(0x02, 0x00, 0x48);
             return;
         }
         writeMiscReg(i2c_reg::MISC_RFON, 0x00);
