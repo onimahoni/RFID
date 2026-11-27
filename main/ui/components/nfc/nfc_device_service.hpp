@@ -1310,10 +1310,12 @@ public:
 
                 // First I2C connect: force a short Grove power-cycle to recover
                 // from stale peripheral state after previous EMU/reader mode.
+                NfcTransportFactory::grove_gpio_enable_bcm(4, false);
                 NfcTransportFactory::grove_gpio_enable_bcm(17, false);
                 std::this_thread::sleep_for(std::chrono::milliseconds(150));
-                NfcTransportFactory::grove_gpio_enable_bcm(4, true);
                 NfcTransportFactory::grove_gpio_enable_bcm(17, true);
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                NfcTransportFactory::grove_gpio_enable_bcm(4, true);
                 std::this_thread::sleep_for(std::chrono::milliseconds(500));
 
                 i2c_device_ = std::make_unique<I2cGroveNfcDevice>();
@@ -4113,10 +4115,12 @@ private:
             return false;
         }
 
+        NfcTransportFactory::grove_gpio_enable_bcm(4, false);
         NfcTransportFactory::grove_gpio_enable_bcm(17, false);
         std::this_thread::sleep_for(std::chrono::milliseconds(80));
-        NfcTransportFactory::grove_gpio_enable_bcm(4, true);
         NfcTransportFactory::grove_gpio_enable_bcm(17, true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        NfcTransportFactory::grove_gpio_enable_bcm(4, true);
         std::this_thread::sleep_for(std::chrono::milliseconds(260));
 
         auto new_device = std::make_unique<I2cGroveNfcDevice>();
@@ -4167,11 +4171,13 @@ private:
             i2c_device_.reset();
         }
 
-        // Equivalent to unplug/replug: power-cycle Grove 5V and keep mux in I2C mode.
+        // Isolate Grove before power-cycling; internal devices share I2C1.
+        NfcTransportFactory::grove_gpio_enable_bcm(4, false);
         NfcTransportFactory::grove_gpio_enable_bcm(17, false);
         std::this_thread::sleep_for(std::chrono::milliseconds(150));
-        NfcTransportFactory::grove_gpio_enable_bcm(4, true);
         NfcTransportFactory::grove_gpio_enable_bcm(17, true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        NfcTransportFactory::grove_gpio_enable_bcm(4, true);
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
 
         i2c_device_ = std::make_unique<I2cGroveNfcDevice>();

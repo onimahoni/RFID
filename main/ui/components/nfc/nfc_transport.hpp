@@ -577,7 +577,13 @@ public:
                     //   causes M090 to NACK, yielding false-negative.
                     if (addr >= 0x50 && addr <= 0x5F) {
                         uint8_t rbuf = 0;
-                        present = (::read(probe_fd, &rbuf, 1) == 1);
+                        uint8_t cmd = 0x7f; // ST25R3916 IC identity, read only.
+                        struct i2c_msg msgs[2] = {
+                            {addr, 0, 1, &cmd}, {addr, I2C_M_RD, 1, &rbuf}
+                        };
+                        struct i2c_rdwr_ioctl_data rd = {msgs, 2};
+                        present = (::ioctl(probe_fd, I2C_RDWR, &rd) >= 0 &&
+                                   (rbuf & 0xf8) == 0x28);
                     } else {
                         struct i2c_smbus_ioctl_data args{};
                         args.read_write = I2C_SMBUS_WRITE;
@@ -646,6 +652,22 @@ public:
     static void grove_gpio_enable_bcm(int bcm_pin, bool high)
     {
 #if defined(__linux__)
+        // An unpowered peripheral must never remain on shared I2C1.
+        // Enforce this for every power-off path, including application exit.
+        if (bcm_pin == 17 && !high) grove_gpio_enable_bcm(4, false);
+        // CPZ v5 Grove power belongs to M5IOE1, not BCM17.
+        const char *led = bcm_pin == 17 ? "grove_5v_out" :
+                          bcm_pin == 4 ? "grove_fun" : nullptr;
+        if (led) {
+            char led_path[128];
+            std::snprintf(led_path, sizeof(led_path), "/sys/class/leds/%s/brightness", led);
+            FILE *f = fopen(led_path, "w");
+            if (f) {
+                std::fputs(high ? "255" : "0", f);
+                fclose(f);
+                return;
+            }
+        }
         // Find the base of the BCM/pinctrl chip (label = "pinctrl-bcm2835")
         int base = grove_find_chip_base("pinctrl-bcm2835");
         if (base < 0) base = 0; // fallback: no offset (bare sysfs numbering)

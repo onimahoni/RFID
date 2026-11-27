@@ -1,3 +1,30 @@
+# CardputerZero RFID — Grove ST25R3916 fixes
+
+Fork of [CardputerZero/RFID](https://github.com/CardputerZero/RFID), based on commit `8edf204`.
+
+This fork fixes two reproduced freezes on a CardputerZero v5 with the
+M5Stack ST25R3916 Unit NFC connected to Grove I²C1 at `0x50`:
+
+- Opening the NFC Unit now reads its chip identity instead of sending the
+  GroveNFC bridge firmware query, which uses a different protocol.
+- Grove uses the board's `grove_fun` and `grove_5v_out` interfaces when available.
+  Every power-off request isolates Grove from shared I²C1 first, including exit.
+- Discovery uses the chip identity read, and closing the NFC Unit uses its own
+  stop commands instead of a GroveNFC bridge write.
+
+Validation on the device: five driver open/close cycles; three full GUI
+startup/exit cycles (SIGTERM, SIGINT, SIGTERM). After every GUI exit the Grove
+mux and power were off and the internal keyboard still answered. The second
+fix is installed on the test device. Full tag read/write/emulation and boot
+with the module attached have not been established by these tests.
+
+See [fix notes](FIX-NOTES.md) and [exit regression test](tests/app_exit_test.py).
+No new release package or Application Store update is published by this fork.
+
+Upstream documentation follows.
+
+---
+
 # CardputerZero RFID
 
 RFID standalone app for CardputerZero — read, write, dump, emulate, sniff and crack

@@ -379,7 +379,7 @@ int main(void)
     delete nfc_page;
     lv_deinit();
 
-    // Disable Grove 5V power on exit
+    // Power-off helper isolates Grove from shared I2C1 before disabling 5V.
     ::nfc_app::NfcTransportFactory::grove_gpio_enable_bcm(17, false);
     return 0;
 }

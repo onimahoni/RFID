@@ -173,6 +173,19 @@ public:
             fd_ = -1;
             return false;
         }
+        // The raw ST25R3916 uses command bytes, not GroveNFC bridge registers.
+        // A bridge FW_VER probe writes IO_CONFIGURATION_1 on this chip.
+        if (is_nfc_unit()) {
+            uint8_t identity = 0;
+            if (!st25r_read_reg(0x3f, identity) || (identity & 0xf8) != 0x28) {
+                if (error) *error = "ST25R3916 identity probe failed";
+                ::close(fd_);
+                fd_ = -1;
+                return false;
+            }
+            if (error) error->clear();
+            return true;
+        }
         // Probe: try to read firmware version register — if it fails the device isn't there.
         uint16_t fw = readSysReg(i2c_reg::FW_VER);
         if (fw == 0 && errno != 0) {
@@ -5210,6 +5223,11 @@ private:
     void stopRF()
     {
         if (fd_ < 0) return;
+        if (is_nfc_unit()) {
+            st25r_cmd(0xc2); // STOP: no GroveNFC bridge writes to the raw chip.
+            st25r_change_bits(0x02, 0x48, 0x00);
+            return;
+        }
         writeMiscReg(i2c_reg::MISC_RFON, 0x00);
     }
 
