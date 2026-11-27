@@ -21,6 +21,14 @@ with the module attached have not been established by these tests.
 See [fix notes](FIX-NOTES.md) and [exit regression test](tests/app_exit_test.py).
 No new release package or Application Store update is published by this fork.
 
+The CPZ Sym keyboard layer is also supported: the board emits its own 32
+symbol keycodes (including 91 for `.` and 92 for `/`), rather than the extended
+codes expected by the original app. Text and modifier state are preserved from
+key press to key release, where RFID's editor consumes them. All symbol mappings
+and release/repeat handling are covered by `tests/sym_keys_test.cpp`; the real
+URI editor was checked with `example.com/a.b` via the evdev input path, then
+cancelled without saving or writing a tag.
+
 Upstream documentation follows.
 
 ---

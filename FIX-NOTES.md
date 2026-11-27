@@ -44,3 +44,17 @@ powered and connected to I2C1, then exited via SIGTERM/SIGINT/SIGTERM. All three
 exited with code 0, mux=0, power=0, and successful internal keyboard reads.
 The launcher was restarted after the test. Second fix installed successfully.
 SHA256: 817e6e3cae2d00a054ff623592cb0df2dc0fe7a701e91a6eea5af3f41ab5e31d
+
+
+## CPZ Sym keyboard layer
+
+Observed physical Sym events: KEY_MODE (383), symbol codes 26/27/90/91.
+The board keymap defines 32 characters including code 91 = period and code 92 = slash.
+RFID instead expected extended symbol codes. Its URI modal processes releases,
+but main.cpp only provided codepoints on presses, so fixing the map alone was
+insufficient. The queue now preserves text and modifiers through release/repeat.
+
+Validation: all 32 mappings plus release/repeat and early Shift release passed
+on host and CPZ. The complete app's real URI editor displayed example.com/a.b
+from injected CPZ evdev events. The edit was cancelled without changing the URI
+or writing a tag. Updated binary installed at the existing launcher path.

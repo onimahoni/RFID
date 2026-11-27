@@ -43,6 +43,7 @@ extern "C" {
 
 // Must be included after LVGL and keyboard_input.h
 #include "page_app/ui_app_nfc.hpp"
+#include "cardputer_sym_keys.hpp"
 
 // ---------------------------------------------------------------------------
 // Globals defined here (declared extern in keyboard_input.h / ui.h)
@@ -58,6 +59,7 @@ lv_font_t *g_font_mono_12 = nullptr;  // set in main() if freetype available
 struct queued_key {
     uint32_t linux_keycode;
     uint32_t codepoint;
+    uint32_t mods;
     char     utf8[8];
     int      state;           // 0=released, 1=pressed, 2=repeated
     STAILQ_ENTRY(queued_key) entries;
@@ -84,6 +86,10 @@ static bool g_alt_active   = false;
 // ---------------------------------------------------------------------------
 static uint32_t keycode_to_codepoint(uint32_t keycode, bool shift, bool alt, char *utf8_out)
 {
+    if (const char symbol = cardputer_sym_character(keycode)) {
+        if (utf8_out) { utf8_out[0] = symbol; utf8_out[1] = '\0'; }
+        return static_cast<unsigned char>(symbol);
+    }
     // Cardputer Sym-layer extended keycodes emitted by some keyboard stacks.
     // Keep these explicit so URI/text input can receive punctuation reliably.
     switch (keycode) {
@@ -179,6 +185,8 @@ static uint32_t keycode_to_codepoint(uint32_t keycode, bool shift, bool alt, cha
     return 0;
 }
 
+static RfidKeyTextState g_key_text;
+
 static void enqueue_key(uint32_t linux_keycode, int state)
 {
     struct queued_key *qk = (struct queued_key *)malloc(sizeof(*qk));
@@ -186,9 +194,19 @@ static void enqueue_key(uint32_t linux_keycode, int state)
     memset(qk, 0, sizeof(*qk));
     qk->linux_keycode = linux_keycode;
     qk->state         = state;
-    if (state > 0) {
-        qk->codepoint = keycode_to_codepoint(linux_keycode, g_shift_active, g_alt_active, qk->utf8);
-    }
+    uint32_t mods = 0;
+    if (g_shift_active) mods |= KBD_MOD_SHIFT;
+    if (g_ctrl_active) mods |= KBD_MOD_CTRL;
+    if (g_alt_active) mods |= KBD_MOD_ALT;
+    const auto text = g_key_text.on_key(linux_keycode, state, mods, [](uint32_t code, uint32_t flags) {
+        RfidKeyText value;
+        value.mods = flags;
+        value.codepoint = keycode_to_codepoint(code, flags & KBD_MOD_SHIFT, flags & KBD_MOD_ALT, value.utf8);
+        return value;
+    });
+    qk->mods = text.mods;
+    qk->codepoint = text.codepoint;
+    memcpy(qk->utf8, text.utf8, sizeof(qk->utf8));
     pthread_mutex_lock(&g_key_mutex);
     STAILQ_INSERT_TAIL(&g_key_queue, qk, entries);
     pthread_mutex_unlock(&g_key_mutex);
@@ -260,9 +278,7 @@ static void keypad_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
     ki.key_state = qk->state;
     ki.codepoint = qk->codepoint;
     if (qk->utf8[0]) memcpy(ki.utf8, qk->utf8, sizeof(ki.utf8));
-    if (g_shift_active) ki.mods |= KBD_MOD_SHIFT;
-    if (g_ctrl_active)  ki.mods |= KBD_MOD_CTRL;
-    if (g_alt_active)   ki.mods |= KBD_MOD_ALT;
+    ki.mods = qk->mods;
     free(qk);
 
     lv_obj_t *root = lv_screen_active();
